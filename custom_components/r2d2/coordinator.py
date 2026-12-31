@@ -60,7 +60,9 @@ class R2D2Coordinator(DataUpdateCoordinator):
         self.async_set_updated_data({"connected": self._client.is_connected})
 
     async def async_disconnect(self) -> None:
-        self.cancel_move()
+        if self._move_task and not self._move_task.done():
+            self.cancel_move()
+            await self._send_stop()
         await self._client.disconnect()
 
     # ------------------------------------------------------------------
@@ -105,8 +107,11 @@ class R2D2Coordinator(DataUpdateCoordinator):
         except asyncio.CancelledError:
             pass
         finally:
-            self._move_task = None
-            await self._send_stop()
+            # A cancelled move has been replaced or stopped by its canceller,
+            # so only a move that is still current stops the motors.
+            if self._move_task is asyncio.current_task():
+                self._move_task = None
+                await self._send_stop()
 
     async def do_stop(self) -> None:
         self.cancel_move()
