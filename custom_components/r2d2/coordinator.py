@@ -28,6 +28,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Motor 1 direction and speed, then motor 2
+_STOPPED = (MOTOR_STOP, 0, MOTOR_STOP, 0)
+
 
 class R2D2Coordinator(DataUpdateCoordinator):
     """Holds R2D2 state and dispatches BLE packets on change."""
@@ -35,13 +38,14 @@ class R2D2Coordinator(DataUpdateCoordinator):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN)
         self._entry = entry
-        self._client = R2D2Client(entry.data[CONF_MAC])
+        self._client = R2D2Client(entry.data[CONF_MAC], self._connection_lost)
         self._move_task: asyncio.Task | None = None
 
         # Current state
         self._head: int = HEAD_CENTER
         self._led_blue: int = 0x00
         self._led_red: int = 0x00
+        self._motors: tuple[int, int, int, int] = _STOPPED
 
     @property
     def is_connected(self) -> bool:
@@ -58,6 +62,28 @@ class R2D2Coordinator(DataUpdateCoordinator):
         except Exception as exc:
             _LOGGER.warning("Could not connect to R2D2: %s", exc)
         self.async_set_updated_data({"connected": self._client.is_connected})
+
+    def _connection_lost(self) -> None:
+        """Show that the droid was switched off or went out of range."""
+        self.async_set_updated_data({"connected": False})
+
+    def _packet(self, sound: int = 0x00) -> bytes:
+        """Build a packet from the current state.
+
+        Every packet sets everything, so one that changes the head or the LEDs,
+        or plays a sound, has to repeat the motors or it would stop a move.
+        """
+        mt1, sp1, mt2, sp2 = self._motors
+        return build_packet(
+            sound=sound,
+            mt1=mt1,
+            sp1=sp1,
+            mt2=mt2,
+            sp2=sp2,
+            head=self._head,
+            led_blue=self._led_blue,
+            led_red=self._led_red,
+        )
 
     async def async_disconnect(self) -> None:
         if self._move_task and not self._move_task.done():
@@ -92,17 +118,9 @@ class R2D2Coordinator(DataUpdateCoordinator):
         self._move_task = self.hass.async_create_task(self._run_move(mt1, mt2, speed, move_for))
 
     async def _run_move(self, mt1: int, mt2: int, speed: int, duration: float) -> None:
-        packet = build_packet(
-            mt1=mt1,
-            sp1=speed,
-            mt2=mt2,
-            sp2=speed,
-            head=self._head,
-            led_blue=self._led_blue,
-            led_red=self._led_red,
-        )
+        self._motors = (mt1, speed, mt2, speed)
         try:
-            await self._client.send(packet)
+            await self._client.send(self._packet())
             await asyncio.sleep(duration)
         except asyncio.CancelledError:
             pass
@@ -120,17 +138,9 @@ class R2D2Coordinator(DataUpdateCoordinator):
         await self._send_stop()
 
     async def _send_stop(self) -> None:
-        packet = build_packet(
-            mt1=MOTOR_STOP,
-            sp1=0,
-            mt2=MOTOR_STOP,
-            sp2=0,
-            head=self._head,
-            led_blue=self._led_blue,
-            led_red=self._led_red,
-        )
+        self._motors = _STOPPED
         try:
-            await self._client.send(packet)
+            await self._client.send(self._packet())
         except Exception as exc:
             _LOGGER.warning("Failed to send stop: %s", exc)
 
@@ -142,21 +152,10 @@ class R2D2Coordinator(DataUpdateCoordinator):
         if not self.is_connected:
             await self.async_connect()
         sound_id = SOUNDS.get(sound, 0x00)
-        packet = build_packet(
-            sound=sound_id,
-            head=self._head,
-            led_blue=self._led_blue,
-            led_red=self._led_red,
-        )
-        await self._client.send(packet)
+        await self._client.send(self._packet(sound=sound_id))
         # Send a follow-up packet with sound=0 so the sound plays once
         await asyncio.sleep(0.2)
-        packet = build_packet(
-            head=self._head,
-            led_blue=self._led_blue,
-            led_red=self._led_red,
-        )
-        await self._client.send(packet)
+        await self._client.send(self._packet())
 
     # ------------------------------------------------------------------
     # Head
@@ -170,12 +169,7 @@ class R2D2Coordinator(DataUpdateCoordinator):
             self._head = max(HEAD_LEFT, min(HEAD_RIGHT, int(position)))
         except (ValueError, TypeError):
             self._head = HEAD_POSITIONS.get(str(position), HEAD_CENTER)
-        packet = build_packet(
-            head=self._head,
-            led_blue=self._led_blue,
-            led_red=self._led_red,
-        )
-        await self._client.send(packet)
+        await self._client.send(self._packet())
 
     # ------------------------------------------------------------------
     # LEDs
@@ -192,12 +186,7 @@ class R2D2Coordinator(DataUpdateCoordinator):
             self._led_blue = max(0, min(LED_MAX, blue))
         if red is not None:
             self._led_red = max(0, min(LED_MAX, red))
-        packet = build_packet(
-            head=self._head,
-            led_blue=self._led_blue,
-            led_red=self._led_red,
-        )
-        await self._client.send(packet)
+        await self._client.send(self._packet())
         self.async_set_updated_data({"connected": self._client.is_connected})
 
 

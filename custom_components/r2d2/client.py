@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Callable
 
 from bleak import BleakClient
 from bleak_retry_connector import establish_connection
@@ -74,31 +75,43 @@ def build_packet(
 class R2D2Client:
     """Manages the BLE connection and packet dispatch for R2D2."""
 
-    def __init__(self, address: str) -> None:
+    def __init__(self, address: str, on_disconnect: Callable[[], None]) -> None:
         self._address = address
+        self._on_disconnect = on_disconnect
         self._client: BleakClient | None = None
 
     @property
     def is_connected(self) -> bool:
         return self._client is not None and self._client.is_connected
 
+    def _disconnected(self, client: BleakClient) -> None:
+        # Ignore a client that has already been replaced or given up
+        if client is self._client:
+            self._client = None
+            self._on_disconnect()
+
     async def connect(self, ble_device=None) -> None:
         if self.is_connected:
             return
         _LOGGER.debug("Connecting to R2D2 at %s", self._address)
         if ble_device is not None:
-            self._client = await establish_connection(BleakClient, ble_device, self._address)
+            self._client = await establish_connection(
+                BleakClient,
+                ble_device,
+                self._address,
+                disconnected_callback=self._disconnected,
+            )
         else:
-            client = BleakClient(self._address)
+            client = BleakClient(self._address, disconnected_callback=self._disconnected)
             self._client = client
             await client.connect()
         _LOGGER.debug("Connected to R2D2")
 
     async def disconnect(self) -> None:
-        if self._client:
+        client, self._client = self._client, None
+        if client:
             with contextlib.suppress(Exception):
-                await self._client.disconnect()
-            self._client = None
+                await client.disconnect()
 
     async def send(self, packet: bytes) -> None:
         if not self.is_connected:
@@ -109,5 +122,6 @@ class R2D2Client:
             await self._client.write_gatt_char(UUID_WRITE, packet, response=False)
         except Exception as exc:
             _LOGGER.error("Failed to send packet to R2D2: %s", exc)
-            self._client = None
+            await self.disconnect()
+            self._on_disconnect()
             raise
