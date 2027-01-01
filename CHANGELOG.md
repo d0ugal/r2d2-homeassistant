@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/d0ugal/r2d2-homeassistant/compare/v1.2.1...v1.2.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep a replacement move running and stop motors on unload ([cc7f5d5](https://github.com/d0ugal/r2d2-homeassistant/commit/cc7f5d5262a26b6b9dc21f3e521f2b53a558ad98))
+
 ## [1.2.1](https://github.com/d0ugal/r2d2-homeassistant/compare/v1.2.0...v1.2.1) (2026-06-04)
 
 
