@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3](https://github.com/d0ugal/r2d2-homeassistant/compare/v1.2.2...v1.2.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep moving while other commands are sent ([3233b6a](https://github.com/d0ugal/r2d2-homeassistant/commit/3233b6aaf78fe8470b5f2674b4ba1aff9284ebd9))
+
 ## [1.2.2](https://github.com/d0ugal/r2d2-homeassistant/compare/v1.2.1...v1.2.2) (2027-01-01)
 
 
