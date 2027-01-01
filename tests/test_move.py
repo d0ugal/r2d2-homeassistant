@@ -110,3 +110,80 @@ def test_disconnect_stops_a_move():
         assert not _moving(coordinator._client.sent[-1])
 
     asyncio.run(run())
+
+
+def test_other_commands_do_not_stop_a_move():
+    """Every packet sets the motors, so a sound or LED change has to repeat them."""
+
+    async def run():
+        coordinator = await _coordinator()
+        await coordinator.do_move("forward", 5)
+        await asyncio.sleep(0.05)
+        motors = coordinator._client.sent[-1][3:7]
+        await coordinator.do_play_sound("r2d2_good")
+        await coordinator.do_set_head("left")
+        await coordinator.do_set_leds(blue=3)
+        assert [packet[3:7] for packet in coordinator._client.sent] == [motors] * 5
+        await coordinator.do_stop()
+        await coordinator.do_set_leds(blue=0)
+        assert coordinator._client.sent[-1][3:7] == bytes(4), "moved again after stopping"
+
+    asyncio.run(run())
+
+
+class _BleakClient:
+    """A Bluetooth link that can drop, or fail to send."""
+
+    def __init__(self, address, disconnected_callback=None, **kwargs):
+        self.is_connected = False
+        self.broken = False
+        self._lost = disconnected_callback
+
+    async def connect(self):
+        self.is_connected = True
+
+    async def disconnect(self):
+        self.is_connected = False
+
+    async def write_gatt_char(self, *args, **kwargs):
+        if self.broken:
+            raise OSError("out of range")
+
+    def drop(self):
+        self.is_connected = False
+        if self._lost:
+            self._lost(self)
+
+
+async def _connected_coordinator(monkeypatch):
+    monkeypatch.setattr(sys.modules["r2d2.client"], "BleakClient", _BleakClient)
+    module.bluetooth.async_ble_device_from_address = lambda *args: None
+    hass = MagicMock()
+    hass.async_create_task = asyncio.get_running_loop().create_task
+    entry = MagicMock()
+    entry.data = {module.CONF_MAC: "AA:BB:CC:DD:EE:FF"}
+    coordinator = module.R2D2Coordinator(hass, entry)
+    await coordinator.async_connect()
+    assert coordinator.data == {"connected": True}
+    return coordinator
+
+
+def test_lost_connection_is_shown(monkeypatch):
+    async def run():
+        coordinator = await _connected_coordinator(monkeypatch)
+        coordinator._client._client.drop()
+        assert coordinator.data == {"connected": False}
+
+    asyncio.run(run())
+
+
+def test_failed_send_closes_the_link(monkeypatch):
+    async def run():
+        coordinator = await _connected_coordinator(monkeypatch)
+        link = coordinator._client._client
+        link.broken = True
+        await coordinator.do_stop()
+        assert coordinator.data == {"connected": False}
+        assert not link.is_connected, "the Bluetooth link was left open"
+
+    asyncio.run(run())
